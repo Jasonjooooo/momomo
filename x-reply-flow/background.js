@@ -59,20 +59,57 @@ async function runningTab() {
   for (const tab of await chrome.tabs.query({ url: X_URLS })) { const r = await ping(tab.id); if (r && r.running) return tab.id; }
   return null;
 }
-/* 自动回复专用的 X 页面：第一次新开一个，以后一直用它，不碰你自己正在看的 X 页面 */
+/* 工作区：Mac 上用 ws 停在屏幕右下角、大半在屏幕外的那个 Chrome 窗口。
+ * 认法：露在屏幕里的面积不到 60% 的普通窗口；你用 ws show 把它拉出来的时候认不出，就用上次认出来的那个 */
+async function wsWindow() {
+  let displays = [];
+  try { displays = await chrome.system.display.getInfo(); } catch (e) { /* 没有权限 */ }
+  const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const shown = (w) => {
+    let a = 0;
+    for (const d of displays) {
+      const r = d.bounds;
+      const x = Math.max(0, Math.min(w.left + w.width, r.left + r.width) - Math.max(w.left, r.left));
+      const y = Math.max(0, Math.min(w.top + w.height, r.top + r.height) - Math.max(w.top, r.top));
+      a += x * y;
+    }
+    return a / Math.max(1, w.width * w.height);
+  };
+  if (displays.length) {
+    const hit = wins.filter((w) => w.state === "normal" && shown(w) < 0.6).sort((a, b) => shown(a) - shown(b))[0];
+    if (hit) { await chrome.storage.local.set({ xrfWsWin: hit.id }); return hit.id; }
+  }
+  const { xrfWsWin } = await chrome.storage.local.get(["xrfWsWin"]);
+  return xrfWsWin && wins.some((w) => w.id === xrfWsWin) ? xrfWsWin : null;
+}
+
+/* 自动回复专用的 X 页面：第一次新开一个，以后一直用它，不碰你自己正在看的 X 页面。
+ * 有工作区就开在工作区里（已经开在别的窗口的，挪进工作区），不抢你主窗口的焦点 */
 async function ownTab() {
+  const ws = await wsWindow();
+  const before = ws ? await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null) : null;
+  const t = await ownTab0(ws);
+  /* 有的系统上在工作区开页面会把焦点带过去：还给你原来在用的窗口 */
+  if (before && before.id !== ws) {
+    const now = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    if (now && now.id === ws) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+  }
+  return t;
+}
+async function ownTab0(ws) {
   const { xrfOwnTab } = await chrome.storage.local.get(["xrfOwnTab"]);
   if (xrfOwnTab) {
     try {
-      const t = await chrome.tabs.get(xrfOwnTab);
+      let t = await chrome.tabs.get(xrfOwnTab);
       if (/^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
+        if (ws && t.windowId !== ws) t = await chrome.tabs.move(t.id, { windowId: ws, index: -1 });
         await chrome.tabs.update(t.id, { active: true });           // 切到前面：在后台的页面 Chrome 会把它放慢
         if (!(await ping(t.id))) await chrome.tabs.reload(t.id);    // 插件更新过 / 页面卡住：刷新一下
         return t;
       }
     } catch (e) { /* 已经被关掉了 */ }
   }
-  const w = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  const w = ws ? { id: ws } : await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
   const t = await chrome.tabs.create({ url: "https://x.com/home", active: true, ...(w ? { windowId: w.id } : {}) });
   await chrome.storage.local.set({ xrfOwnTab: t.id });
   return t;
