@@ -287,8 +287,24 @@ EOF
     for n in 0 1 2 all; do
       case $n in 0) APPDIR="$HOME/Applications/工作区.app";; all) APPDIR="$HOME/Applications/工作区全部.app";; *) APPDIR="$HOME/Applications/工作区${n}.app";; esac
       rm -rf "$APPDIR"
-      osacompile -o "$APPDIR" -e "do shell script quoted form of \"${DEST}\" & \" toggle ${n}\"" \
-        && echo "做好了：${APPDIR}" || echo "没做成：${APPDIR}（osacompile 出错）"
+      # 不用 osacompile（那样做的 app 每次都弹「Press Run to run this script」），直接做一个最简单的 app：里面就是一行脚本
+      mkdir -p "$APPDIR/Contents/MacOS"
+      printf '#!/bin/bash\n"%s" toggle %s >>"%s/app.log" 2>&1\n' "$DEST" "$n" "$CONF_DIR" > "$APPDIR/Contents/MacOS/run"
+      chmod +x "$APPDIR/Contents/MacOS/run"
+      cat > "$APPDIR/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>run</string>
+  <key>CFBundleIdentifier</key><string>com.momomo.ws.$n</string>
+  <key>CFBundleName</key><string>$(basename "$APPDIR" .app)</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>把 Chrome 窗口停到屏幕右下角 / 拉出来</string>
+</dict></plist>
+PLIST
+      codesign --force --sign - "$APPDIR" >/dev/null 2>&1
+      echo "做好了：${APPDIR}"
     done
     echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1 / 工作区2 = 右下角第 1 / 2 格的窗口；工作区全部 = 所有窗口一起拉出 / 收回"
     open -R "$HOME/Applications/工作区.app" 2>/dev/null ;;
