@@ -3,7 +3,8 @@
 # 不靠任何插件，用 macOS 自带的 osascript 摆 Chrome 窗口（Chrome 插件自己摆不出屏幕一半以上，macOS 可以）。
 #
 #   ws new        新开一个 Chrome 窗口当工作区，停到右下角
-#   ws set        把现在最前面的 Chrome 窗口设成工作区，停到右下角
+#   ws set        把现在最前面的 Chrome 窗口设成工作区（第 0 格）；ws set 1 / ws set 2 = 设成第 1 / 2 格
+#                 每个窗口都会起名「工作区 0」「工作区 1」…，Chrome 的「窗口」菜单和调度中心里能看到
 #   ws park       工作区停回右下角（只露左上角）
 #   ws show       工作区整个拉到屏幕里来用（再 ws park 停回去）
 #   ws toggle     在 show / park 之间切换；ws toggle 1 / ws toggle 2 = 右下角第 1 / 2 格的窗口
@@ -65,6 +66,18 @@ show_bounds() {
 }
 
 # 把窗口 id=$1 摆到「左 上 右 下」=$2..$5。用 JavaScript（JXA）：Chrome 的窗口编号很大，AppleScript 的整数装不下
+# 给窗口 $1 起名 $2（和 Chrome 菜单「窗口 → 给窗口命名」一样）
+set_name() {
+  osascript -l JavaScript - "$1" "$2" >/dev/null 2>&1 <<'OSA'
+function run(argv) {
+  var ws = Application("Google Chrome").windows();
+  for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === String(argv[0])) { ws[i].givenName = argv[1]; return "ok"; }
+  return "gone";
+}
+OSA
+}
+label_of() { [ "${1:-0}" = 0 ] && echo "工作区 0" || echo "工作区 $1"; }
+
 set_bounds() {
   osascript -l JavaScript - "$@" <<'OSA' 2>&1
 function run(argv) {
@@ -123,7 +136,8 @@ do_park() {   # $1 = 第几格（默认 0）
   local r; r=$(set_bounds "$id" $b)
   check_set "$r" "$b" "$id"
   mark_shown "$id" 0; [ "$n" = 0 ] && SHOWN=0; save
-  echo "$(name_of "$n")停回右下角了"
+  set_name "$id" "$(label_of "$n")"
+  echo "$(name_of "$n")停回右下角了（窗口名：$(label_of "$n")）"
 }
 do_show() {
   local n="${1:-0}" id; id=$(slot_id "$n") || exit 1
@@ -233,7 +247,8 @@ OSA
       PARKED="${PARKED:+$PARKED }$id:$n"
     fi
     set_bounds "$id" $(slot_bounds "$n") >/dev/null 2>&1
-    echo "$(date '+%H:%M:%S') 小窗口 ${id} → 停到右下角第 ${n} 格"
+    set_name "$id" "$(label_of "$n")"
+    echo "$(date '+%H:%M:%S') 小窗口 ${id} → 停到右下角第 ${n} 格（窗口名：$(label_of "$n")）"
   done
   save
 }
@@ -251,10 +266,21 @@ OSA
     [ -z "$WIN_ID" ] && { echo "没能新开 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
     save; do_park ;;
   set)
+    # ws set = 最前面的 Chrome 窗口当工作区（第 0 格）；ws set 1 / ws set 2 = 当右下角第 1 / 2 格
     chrome_running || { echo "Chrome 没开"; exit 1; }
-    WIN_ID=$(osascript -l JavaScript -e 'String(Application("Google Chrome").windows[0].id())' 2>/dev/null)
-    [ -z "$WIN_ID" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
-    save; do_park ;;
+    FRONT=$(osascript -l JavaScript -e 'String(Application("Google Chrome").windows[0].id())' 2>/dev/null)
+    [ -z "$FRONT" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
+    N="${2:-0}"
+    case "$N" in *[!0-9]*) echo "用法：ws set 或 ws set 1、ws set 2"; exit 1;; esac
+    # 这个窗口原来在别的格：先拿掉
+    x=""; for e in ${PARKED:-}; do
+      if [ "${e%%:*}" != "$FRONT" ] && [ "${e#*:}" != "$N" ]; then x="$x $e"
+      elif [ "${e%%:*}" != "$FRONT" ]; then set_name "${e%%:*}" ""; fi     # 原来占这一格的窗口：去掉它的名字
+    done; PARKED="${x# }"
+    [ "$N" = 0 ] && [ -n "$WIN_ID" ] && [ "$WIN_ID" != "$FRONT" ] && set_name "$WIN_ID" ""
+    [ "$WIN_ID" = "$FRONT" ] && [ "$N" != 0 ] && WIN_ID=""
+    if [ "$N" = 0 ]; then WIN_ID="$FRONT"; else PARKED="${PARKED:+$PARKED }$FRONT:$N"; fi
+    save; do_park "$N" ;;
   park) if [ "${2:-}" = "all" ]; then do_park_all; else do_park "${2:-0}"; fi ;;
   show) if [ "${2:-}" = "all" ]; then do_show_all; else do_show "${2:-0}"; fi ;;
   toggle) if [ "${2:-}" = "all" ]; then do_toggle_all; else do_toggle "${2:-0}"; fi ;;
@@ -325,9 +351,9 @@ PLIST
     launchctl unload "$PL" 2>/dev/null; rm -f "$PL"
     echo "取消了开机自动守着（ws 命令还能用）" ;;
   status)
-    echo "工作区窗口：${WIN_ID:-还没有}   现在：$([ "$SHOWN" = "1" ] && echo 拉出来在用 || echo 停在右下角)"
-    for e in ${PARKED:-}; do echo "右下角第 ${e#*:} 格：窗口 ${e%%:*}$(is_shown "${e%%:*}" && echo "（拉出来在用）")"; done
+    echo "第 0 格（窗口名「工作区 0」）= 工作区：${WIN_ID:-还没有}   现在：$([ "$SHOWN" = "1" ] && echo 拉出来在用 || echo 停在右下角)"
+    for e in ${PARKED:-}; do echo "第 ${e#*:} 格（窗口名「工作区 ${e#*:}」）：窗口 ${e%%:*}$(is_shown "${e%%:*}" && echo "（拉出来在用）")"; done
     echo "窗口大小：${WIN_W}×${WIN_H}   露出：${PEEK_W}×${PEEK_H}   屏幕可用区域：$(screen_area)"
     launchctl list 2>/dev/null | grep -q com.momomo.ws && echo "开机自动守着：开着" || echo "开机自动守着：没开（ws install 打开）" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
