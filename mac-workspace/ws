@@ -214,5 +214,5 @@ EOF
     echo "工作区窗口：${WIN_ID:-还没有}   现在：$([ "$SHOWN" = "1" ] && echo 拉出来在用 || echo 停在右下角)"
     echo "窗口大小：${WIN_W}×${WIN_H}   露出：${PEEK_W}×${PEEK_H}   屏幕可用区域：$(screen_area)"
     launchctl list 2>/dev/null | grep -q com.momomo.ws && echo "开机自动守着：开着" || echo "开机自动守着：没开（ws install 打开）" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
