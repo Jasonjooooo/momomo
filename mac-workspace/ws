@@ -1,0 +1,201 @@
+#!/bin/bash
+# 工作区：让一个 Chrome 窗口停在屏幕右下角，只露出左上角一块（标签栏、地址栏和一点页面），其余在屏幕外。
+# 不靠任何插件，用 macOS 自带的 osascript 摆 Chrome 窗口（Chrome 插件自己摆不出屏幕一半以上，macOS 可以）。
+#
+#   ws new        新开一个 Chrome 窗口当工作区，停到右下角
+#   ws set        把现在最前面的 Chrome 窗口设成工作区，停到右下角
+#   ws park       工作区停回右下角（只露左上角）
+#   ws show       工作区整个拉到屏幕里来用（再 ws park 停回去）
+#   ws toggle     在 show / park 之间切换
+#   ws peek 宽 高  露出多大（默认 520 220）
+#   ws size 宽 高  工作区窗口完整多大（默认 1280 820）
+#   ws watch      守着：回关助手每次把它的右下角小窗口（880×640）摆回屏幕里，几秒内就把它停回右下角
+#   ws install    开机自动守着（装成登录项），并让终端里能直接敲 ws
+#   ws uninstall  取消开机自动守着
+#   ws status     看看现在的设置
+set -u
+CONF_DIR="$HOME/Library/Application Support/ws"
+CONF="$CONF_DIR/conf"
+mkdir -p "$CONF_DIR"
+PEEK_W=520; PEEK_H=220; WIN_W=1280; WIN_H=820; WIN_ID=""; SHOWN=0
+HG_W=880; HG_H=640                  # 回关助手右下角小窗口的大小（看到这个大小的 Chrome 窗口就接管它）
+[ -f "$CONF" ] && . "$CONF"
+APP="Google Chrome"
+
+save() {
+  cat > "$CONF" <<EOF
+PEEK_W=$PEEK_W
+PEEK_H=$PEEK_H
+WIN_W=$WIN_W
+WIN_H=$WIN_H
+WIN_ID="$WIN_ID"
+SHOWN=$SHOWN
+EOF
+}
+
+chrome_running() { pgrep -xq "Google Chrome"; }
+
+# 屏幕可用区域（扣掉菜单栏和 Dock），换算成左上角为原点：输出「左 上 右 下」
+screen_area() {
+  osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    var s = $.NSScreen.screens.objectAtIndex(0), f = s.frame, v = s.visibleFrame;   // 有菜单栏的那块主屏
+    var H = f.size.height;
+    var l = v.origin.x, t = H - (v.origin.y + v.size.height), r = v.origin.x + v.size.width, b = H - v.origin.y;
+    Math.round(l) + " " + Math.round(t) + " " + Math.round(r) + " " + Math.round(b);'
+}
+
+# 停到右下角：窗口左上角放在「屏幕右下角往左 PEEK_W、往上 PEEK_H」的地方
+park_bounds() {
+  read -r L T R B <<<"$(screen_area)"
+  local x=$((R - PEEK_W)) y=$((B - PEEK_H))
+  echo "$x $y $((x + WIN_W)) $((y + WIN_H))"
+}
+show_bounds() {
+  read -r L T R B <<<"$(screen_area)"
+  local w=$WIN_W h=$WIN_H
+  [ $w -gt $((R - L)) ] && w=$((R - L))
+  [ $h -gt $((B - T)) ] && h=$((B - T))
+  local x=$((L + (R - L - w) / 2)) y=$((T + (B - T - h) / 2))
+  echo "$x $y $((x + w)) $((y + h))"
+}
+
+# 把窗口 id=$1 摆到「左 上 右 下」=$2..$5；窗口不在了返回 1
+set_bounds() {
+  osascript - "$@" <<'OSA' 2>/dev/null
+on run argv
+  set wid to (item 1 of argv) as integer
+  set bb to {(item 2 of argv) as integer, (item 3 of argv) as integer, (item 4 of argv) as integer, (item 5 of argv) as integer}
+  tell application "Google Chrome"
+    repeat with w in windows
+      if id of w is wid then
+        set bounds of w to bb
+        return "ok"
+      end if
+    end repeat
+  end tell
+  return "gone"
+end run
+OSA
+}
+
+need_ws() {
+  if [ -z "$WIN_ID" ]; then echo "还没有工作区：先运行 ws new（新开一个）或 ws set（用最前面的 Chrome 窗口）"; exit 1; fi
+  chrome_running || { echo "Chrome 没开"; exit 1; }
+}
+
+do_park() {
+  need_ws
+  local r; r=$(set_bounds "$WIN_ID" $(park_bounds))
+  if [ "$r" != "ok" ]; then echo "工作区窗口不在了：运行 ws new 再开一个"; WIN_ID=""; save; exit 1; fi
+  SHOWN=0; save
+  echo "工作区停到右下角了（露出 ${PEEK_W}×${PEEK_H}）"
+}
+do_show() {
+  need_ws
+  local r; r=$(set_bounds "$WIN_ID" $(show_bounds))
+  [ "$r" != "ok" ] && { echo "工作区窗口不在了：运行 ws new 再开一个"; WIN_ID=""; save; exit 1; }
+  osascript - "$WIN_ID" >/dev/null 2>&1 <<'OSA'
+on run argv
+  set wid to (item 1 of argv) as integer
+  tell application "Google Chrome"
+    repeat with w in windows
+      if id of w is wid then set index of w to 1
+    end repeat
+    activate
+  end tell
+end run
+OSA
+  SHOWN=1; save
+  echo "工作区拉到屏幕中间了，用完运行 ws park 停回去"
+}
+
+# 守着：看到回关助手的小窗口（880×640）就接管成工作区、停到右下角。你自己用 ws show 拉出来的时候不动它
+watch_once() {
+  chrome_running || return 0
+  local line
+  line=$(osascript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
+on run argv
+  set hw to (item 1 of argv) as integer
+  set hh to (item 2 of argv) as integer
+  tell application "Google Chrome"
+    repeat with w in windows
+      set b to bounds of w
+      set ww to (item 3 of b) - (item 1 of b)
+      set wh to (item 4 of b) - (item 2 of b)
+      if ww >= hw - 4 and ww <= hw + 4 and wh >= hh - 4 and wh <= hh + 4 then return (id of w) as text
+    end repeat
+  end tell
+  return ""
+end run
+OSA
+)
+  if [ -n "$line" ]; then
+    WIN_ID="$line"; SHOWN=0; save
+    set_bounds "$WIN_ID" $(park_bounds) >/dev/null
+    echo "$(date '+%H:%M:%S') 回关助手的小窗口 → 停到右下角"
+  fi
+}
+
+case "${1:-help}" in
+  new)
+    WIN_ID=$(osascript <<'OSA' 2>/dev/null
+tell application "Google Chrome"
+  set w to make new window
+  set URL of active tab of w to "https://x.com/home"
+  return (id of w) as text
+end tell
+OSA
+)
+    [ -z "$WIN_ID" ] && { echo "没能新开 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
+    save; do_park ;;
+  set)
+    chrome_running || { echo "Chrome 没开"; exit 1; }
+    WIN_ID=$(osascript -e 'tell application "Google Chrome" to get (id of front window) as text' 2>/dev/null)
+    [ -z "$WIN_ID" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
+    save; do_park ;;
+  park) do_park ;;
+  show) do_show ;;
+  toggle) if [ "$SHOWN" = "1" ]; then do_park; else do_show; fi ;;
+  peek)
+    [ $# -ge 3 ] || { echo "用法：ws peek 宽 高（比如 ws peek 520 220）"; exit 1; }
+    PEEK_W=$2; PEEK_H=$3; save
+    [ -n "$WIN_ID" ] && [ "$SHOWN" != "1" ] && do_park || echo "露出大小改成 ${PEEK_W}×${PEEK_H}" ;;
+  size)
+    [ $# -ge 3 ] || { echo "用法：ws size 宽 高（比如 ws size 1280 820）"; exit 1; }
+    WIN_W=$2; WIN_H=$3; save
+    [ -n "$WIN_ID" ] && [ "$SHOWN" != "1" ] && do_park || echo "窗口大小改成 ${WIN_W}×${WIN_H}" ;;
+  watch)
+    echo "守着工作区（Ctrl+C 停止）……"
+    while true; do watch_once; sleep 3; done ;;
+  install)
+    DEST="$CONF_DIR/ws"
+    cp "$0" "$DEST"; chmod +x "$DEST"
+    PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$PL" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.momomo.ws</string>
+  <key>ProgramArguments</key><array><string>$DEST</string><string>watch</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$CONF_DIR/watch.log</string>
+  <key>StandardErrorPath</key><string>$CONF_DIR/watch.log</string>
+</dict></plist>
+EOF
+    launchctl unload "$PL" 2>/dev/null; launchctl load "$PL"
+    grep -q 'alias ws=' "$HOME/.zshrc" 2>/dev/null || echo "alias ws='\"$DEST\"'" >> "$HOME/.zshrc"
+    echo "装好了：开机自动守着工作区；新开一个终端窗口就能直接敲 ws。"
+    echo "第一次会弹出「允许控制 Google Chrome」的提示，点「好」。" ;;
+  uninstall)
+    PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
+    launchctl unload "$PL" 2>/dev/null; rm -f "$PL"
+    echo "取消了开机自动守着（ws 命令还能用）" ;;
+  status)
+    echo "工作区窗口：${WIN_ID:-还没有}   现在：$([ "$SHOWN" = "1" ] && echo 拉出来在用 || echo 停在右下角)"
+    echo "窗口大小：${WIN_W}×${WIN_H}   露出：${PEEK_W}×${PEEK_H}   屏幕可用区域：$(screen_area)"
+    launchctl list 2>/dev/null | grep -q com.momomo.ws && echo "开机自动守着：开着" || echo "开机自动守着：没开（ws install 打开）" ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac
