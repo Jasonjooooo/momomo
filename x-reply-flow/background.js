@@ -167,11 +167,13 @@ async function wsWindow() {
     }
     return a / Math.max(1, w.width * w.height);
   };
-  if (displays.length) {
-    const hit = wins.filter((w) => w.state === "normal" && shown(w) < 0.6).sort((a, b) => shown(a) - shown(b))[0];
-    if (hit) { await chrome.storage.local.set({ xrfWsWin: hit.id }); return hit.id; }
-  }
   const { xrfWsWin } = await chrome.storage.local.get(["xrfWsWin"]);
+  if (displays.length) {
+    const hits = wins.filter((w) => w.state === "normal" && shown(w) < 0.6).sort((a, b) => shown(a) - shown(b));
+    /* 右下角停着好几个窗口（比如回关助手的那个也被 ws 停过去了）：认准上次用的那个，不换来换去 */
+    const hit = hits.find((w) => w.id === xrfWsWin) || hits[0];
+    if (hit) { if (hit.id !== xrfWsWin) await chrome.storage.local.set({ xrfWsWin: hit.id }); return hit.id; }
+  }
   return xrfWsWin && wins.some((w) => w.id === xrfWsWin) ? xrfWsWin : null;
 }
 
