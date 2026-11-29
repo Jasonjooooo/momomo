@@ -18,7 +18,7 @@ set -u
 CONF_DIR="$HOME/Library/Application Support/ws"
 CONF="$CONF_DIR/conf"
 mkdir -p "$CONF_DIR"
-PEEK_W=520; PEEK_H=220; WIN_W=1280; WIN_H=820; WIN_ID=""; SHOWN=0
+PEEK_W=520; PEEK_H=220; WIN_W=1280; WIN_H=820; WIN_ID=""; SHOWN=0; PARKED=""
 HG_W=880; HG_H=640                  # 回关助手右下角小窗口的大小（看到这个大小的 Chrome 窗口就接管它）
 [ -f "$CONF" ] && . "$CONF"
 APP="Google Chrome"
@@ -31,6 +31,7 @@ WIN_W=$WIN_W
 WIN_H=$WIN_H
 WIN_ID="$WIN_ID"
 SHOWN=$SHOWN
+PARKED="$PARKED"
 EOF
 }
 
@@ -120,28 +121,49 @@ OSA
   echo "工作区拉到屏幕中间了，用完运行 ws park 停回去"
 }
 
-# 守着：回关助手、自动回复各自开的右下角小窗口（880×640）一出现，就停到右下角（每个窗口各停各的，互不占用）。
-# 你用 ws set / ws new 设的工作区不受影响；ws show 拉出来的时候也不动它
+# 守着：回关助手、自动回复各自开的右下角小窗口（880×640）一出现，就停到右下角。
+# 每个窗口占一个「格」，从右往左排，露出的部分并排、不互相挡住：
+#   第 0 格是你用 ws set / ws new 设的工作区，小窗口从第 1 格往左排；窗口关了，它的格空出来给下一个用
+slot_bounds() {   # 第 $1 格的位置
+  read -r L T R B <<<"$(screen_area)"
+  local cols=$(((R - L) / PEEK_W)); [ $cols -lt 1 ] && cols=1
+  local x=$((R - PEEK_W * ($1 % cols + 1))) y=$((B - PEEK_H))     # 屏幕不够宽，排不下的从最右边重新排（会叠在一起）
+  echo "$x $y $((x + WIN_W)) $((y + WIN_H))"
+}
 watch_once() {
   chrome_running || return 0
-  local ids
-  ids=$(osascript -l JavaScript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
+  local out
+  out=$(osascript -l JavaScript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
 function run(argv) {
-  var hw = +argv[0], hh = +argv[1], ws = Application("Google Chrome").windows(), out = [];
+  var hw = +argv[0], hh = +argv[1], ws = Application("Google Chrome").windows(), fresh = [], all = [];
   for (var i = 0; i < ws.length; i++) {
-    var b = ws[i].bounds();
-    if (Math.abs(b.width - hw) <= 4 && Math.abs(b.height - hh) <= 4) out.push(String(ws[i].id()));
+    var id = String(ws[i].id()), b = ws[i].bounds();
+    all.push(id);
+    if (Math.abs(b.width - hw) <= 4 && Math.abs(b.height - hh) <= 4) fresh.push(id);
   }
-  return out.join(" ");
+  return fresh.join(" ") + "|" + all.join(" ");
 }
 OSA
 )
-  [ -z "$ids" ] && return 0
-  local b; b=$(park_bounds)
-  for id in $ids; do
-    set_bounds "$id" $b >/dev/null 2>&1
-    echo "$(date '+%H:%M:%S') 小窗口 ${id} → 停到右下角"
+  [ -z "$out" ] && return 0
+  local fresh="${out%%|*}" all=" ${out#*|} "
+  # PARKED 记的是「窗口:格」；关掉的窗口让出它的格
+  local keep="" e id
+  for e in ${PARKED:-}; do case "$all" in *" ${e%%:*} "*) keep="$keep $e";; esac; done
+  PARKED="${keep# }"
+  [ -z "$fresh" ] && { save; return 0; }
+  for id in $fresh; do
+    local n=""
+    for e in $PARKED; do [ "${e%%:*}" = "$id" ] && n="${e#*:}"; done
+    if [ -z "$n" ]; then                       # 新窗口：拿最小的空格（从第 1 格起）
+      n=1
+      while case " $PARKED " in *":$n "*) true;; *) false;; esac; do n=$((n + 1)); done
+      PARKED="${PARKED:+$PARKED }$id:$n"
+    fi
+    set_bounds "$id" $(slot_bounds "$n") >/dev/null 2>&1
+    echo "$(date '+%H:%M:%S') 小窗口 ${id} → 停到右下角第 ${n} 格"
   done
+  save
 }
 
 case "${1:-help}" in
