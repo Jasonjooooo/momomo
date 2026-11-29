@@ -7,13 +7,13 @@
 #   ws park       工作区停回右下角（只露左上角）
 #   ws show       工作区整个拉到屏幕里来用（再 ws park 停回去）
 #   ws toggle     在 show / park 之间切换；ws toggle 1 / ws toggle 2 = 右下角第 1 / 2 格的窗口
-#   ws park all   右下角所有窗口都停回去
+#   ws toggle all 所有窗口一起拉出来（屏幕上并排铺开）/ 再来一次全部停回去
 #   ws peek 宽 高  露出多大（默认 520 220）
 #   ws size 宽 高  工作区窗口完整多大（默认 1280 820）
 #   ws watch      守着：回关助手 / 自动回复开的右下角小窗口（880×640）一出现，就各自停到右下角
 #   ws install    开机自动守着（装成登录项），并让终端里能直接敲 ws
 #   ws uninstall  取消开机自动守着
-#   ws app        做「工作区.app」「工作区1.app」「工作区2.app」，点一下拉出 / 收回对应的窗口
+#   ws app        做「工作区」「工作区1」「工作区2」「工作区全部」几个 app，点一下拉出 / 收回对应的窗口
 #   ws status     看看现在的设置
 set -u
 CONF_DIR="$HOME/Library/Application Support/ws"
@@ -144,6 +144,43 @@ do_toggle() {
   if is_shown "$id"; then do_park "$n"; else do_show "$n"; fi
 }
 
+# 全部：所有窗口（工作区 + 右下角各格）一起拉出来，在屏幕上从左到右平铺；再来一次全部停回去
+all_ids() {   # 每行「格 窗口编号」
+  [ -n "$WIN_ID" ] && echo "0 $WIN_ID"
+  local e; for e in ${PARKED:-}; do echo "${e#*:} ${e%%:*}"; done
+}
+do_show_all() {
+  chrome_running || { echo "Chrome 没开" >&2; exit 1; }
+  local rows; rows=$(all_ids | sort -n)
+  [ -z "$rows" ] && { echo "右下角还没有窗口" >&2; exit 1; }
+  local cnt; cnt=$(echo "$rows" | wc -l | tr -d ' ')
+  read -r L T R B <<<"$(screen_area)"
+  local w=$(((R - L) / cnt)) k=0 n id r ok=0
+  while read -r n id; do
+    r=$(set_bounds "$id" $((L + k * w)) "$T" $((L + (k + 1) * w)) "$B")
+    if [ "$r" = "ok" ]; then mark_shown "$id" 1; [ "$n" = 0 ] && SHOWN=1; ok=$((ok + 1)); fi
+    k=$((k + 1))
+  done <<<"$rows"
+  osascript -e 'tell application "Google Chrome" to activate' >/dev/null 2>&1
+  save
+  echo "拉出来 ${ok} 个窗口，并排铺在屏幕上；再按一次全部停回去"
+}
+do_park_all() {
+  local n id r
+  while read -r n id; do
+    [ -z "$id" ] && continue
+    r=$(set_bounds "$id" $(slot_bounds "$n"))
+    mark_shown "$id" 0; [ "$n" = 0 ] && SHOWN=0
+  done <<<"$(all_ids)"
+  save
+  echo "全部停回右下角了"
+}
+do_toggle_all() {
+  local n id any=0
+  while read -r n id; do [ -n "$id" ] && is_shown "$id" && any=1; done <<<"$(all_ids)"
+  if [ $any = 1 ]; then do_park_all; else do_show_all; fi
+}
+
 # 守着：回关助手、自动回复各自开的右下角小窗口（880×640）一出现，就停到右下角。
 # 每个窗口占一个「格」，从右往左排，露出的部分并排、不互相挡住：
 #   第 0 格是你用 ws set / ws new 设的工作区，小窗口从第 1 格往左排；窗口关了，它的格空出来给下一个用
@@ -206,13 +243,9 @@ OSA
     WIN_ID=$(osascript -l JavaScript -e 'String(Application("Google Chrome").windows[0].id())' 2>/dev/null)
     [ -z "$WIN_ID" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
     save; do_park ;;
-  park)
-    if [ "${2:-}" = "all" ]; then
-      [ -n "$WIN_ID" ] && do_park 0
-      for e in ${PARKED:-}; do do_park "${e#*:}"; done
-    else do_park "${2:-0}"; fi ;;
-  show) do_show "${2:-0}" ;;
-  toggle) do_toggle "${2:-0}" ;;
+  park) if [ "${2:-}" = "all" ]; then do_park_all; else do_park "${2:-0}"; fi ;;
+  show) if [ "${2:-}" = "all" ]; then do_show_all; else do_show "${2:-0}"; fi ;;
+  toggle) if [ "${2:-}" = "all" ]; then do_toggle_all; else do_toggle "${2:-0}"; fi ;;
   peek)
     [ $# -ge 3 ] || { echo "用法：ws peek 宽 高（比如 ws peek 520 220）"; exit 1; }
     PEEK_W=$2; PEEK_H=$3; save
@@ -251,13 +284,13 @@ EOF
     DEST="$CONF_DIR/ws"
     [ -x "$DEST" ] || { cp "$0" "$DEST"; chmod +x "$DEST"; }
     mkdir -p "$HOME/Applications"
-    for n in 0 1 2; do
-      if [ $n = 0 ]; then APPDIR="$HOME/Applications/工作区.app"; else APPDIR="$HOME/Applications/工作区${n}.app"; fi
+    for n in 0 1 2 all; do
+      case $n in 0) APPDIR="$HOME/Applications/工作区.app";; all) APPDIR="$HOME/Applications/工作区全部.app";; *) APPDIR="$HOME/Applications/工作区${n}.app";; esac
       rm -rf "$APPDIR"
       osacompile -o "$APPDIR" -e "do shell script quoted form of \"${DEST}\" & \" toggle ${n}\"" \
         && echo "做好了：${APPDIR}" || echo "没做成：${APPDIR}（osacompile 出错）"
     done
-    echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1 / 工作区2 = 右下角第 1 / 2 格的窗口"
+    echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1 / 工作区2 = 右下角第 1 / 2 格的窗口；工作区全部 = 所有窗口一起拉出 / 收回"
     open -R "$HOME/Applications/工作区.app" 2>/dev/null ;;
   uninstall)
     PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
