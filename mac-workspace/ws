@@ -62,19 +62,26 @@ show_bounds() {
 
 # 把窗口 id=$1 摆到「左 上 右 下」=$2..$5；窗口不在了返回 1
 set_bounds() {
-  osascript - "$@" <<'OSA' 2>/dev/null
+  osascript - "$@" <<'OSA' 2>&1
 on run argv
   set wid to (item 1 of argv) as integer
   set bb to {(item 2 of argv) as integer, (item 3 of argv) as integer, (item 4 of argv) as integer, (item 5 of argv) as integer}
   tell application "Google Chrome"
+    set ids to {}
     repeat with w in windows
-      if id of w is wid then
-        set bounds of w to bb
+      set end of ids to (id of w) as text
+      if ((id of w) as text) is ((wid) as text) then
+        try
+          set bounds of w to bb
+        on error msg number n
+          return "err:" & n & " " & msg
+        end try
         return "ok"
       end if
     end repeat
   end tell
-  return "gone"
+  set AppleScript's text item delimiters to ","
+  return "gone:" & (ids as text)
 end run
 OSA
 }
@@ -84,17 +91,29 @@ need_ws() {
   chrome_running || { echo "Chrome 没开"; exit 1; }
 }
 
+# 摆窗口的结果：不成功就把原因说出来
+check_set() {
+  case "$1" in
+    ok) return 0 ;;
+    gone:*) echo "工作区窗口（编号 $WIN_ID）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个"
+            WIN_ID=""; save; exit 1 ;;
+    *) echo "摆窗口出错：$1"; echo "（要摆到：$2，屏幕可用区域：$(screen_area)）"; exit 1 ;;
+  esac
+}
+
 do_park() {
   need_ws
-  local r; r=$(set_bounds "$WIN_ID" $(park_bounds))
-  if [ "$r" != "ok" ]; then echo "工作区窗口不在了：运行 ws new 再开一个"; WIN_ID=""; save; exit 1; fi
+  local b; b=$(park_bounds)
+  local r; r=$(set_bounds "$WIN_ID" $b)
+  check_set "$r" "$b"
   SHOWN=0; save
   echo "工作区停到右下角了（露出 ${PEEK_W}×${PEEK_H}）"
 }
 do_show() {
   need_ws
-  local r; r=$(set_bounds "$WIN_ID" $(show_bounds))
-  [ "$r" != "ok" ] && { echo "工作区窗口不在了：运行 ws new 再开一个"; WIN_ID=""; save; exit 1; }
+  local b; b=$(show_bounds)
+  local r; r=$(set_bounds "$WIN_ID" $b)
+  check_set "$r" "$b"
   osascript - "$WIN_ID" >/dev/null 2>&1 <<'OSA'
 on run argv
   set wid to (item 1 of argv) as integer
@@ -132,7 +151,7 @@ OSA
 )
   if [ -n "$line" ]; then
     WIN_ID="$line"; SHOWN=0; save
-    set_bounds "$WIN_ID" $(park_bounds) >/dev/null
+    set_bounds "$WIN_ID" $(park_bounds) >/dev/null 2>&1
     echo "$(date '+%H:%M:%S') 回关助手的小窗口 → 停到右下角"
   fi
 }
