@@ -6,19 +6,20 @@
 #   ws set        把现在最前面的 Chrome 窗口设成工作区，停到右下角
 #   ws park       工作区停回右下角（只露左上角）
 #   ws show       工作区整个拉到屏幕里来用（再 ws park 停回去）
-#   ws toggle     在 show / park 之间切换
+#   ws toggle     在 show / park 之间切换；ws toggle 1 / ws toggle 2 = 右下角第 1 / 2 格的窗口
+#   ws park all   右下角所有窗口都停回去
 #   ws peek 宽 高  露出多大（默认 520 220）
 #   ws size 宽 高  工作区窗口完整多大（默认 1280 820）
 #   ws watch      守着：回关助手 / 自动回复开的右下角小窗口（880×640）一出现，就各自停到右下角
 #   ws install    开机自动守着（装成登录项），并让终端里能直接敲 ws
 #   ws uninstall  取消开机自动守着
-#   ws app        做一个「工作区.app」，放进程序坞，点一下就拉出 / 收回
+#   ws app        做「工作区.app」「工作区1.app」「工作区2.app」，点一下拉出 / 收回对应的窗口
 #   ws status     看看现在的设置
 set -u
 CONF_DIR="$HOME/Library/Application Support/ws"
 CONF="$CONF_DIR/conf"
 mkdir -p "$CONF_DIR"
-PEEK_W=520; PEEK_H=220; WIN_W=1280; WIN_H=820; WIN_ID=""; SHOWN=0; PARKED=""
+PEEK_W=520; PEEK_H=220; WIN_W=1280; WIN_H=820; WIN_ID=""; SHOWN=0; PARKED=""; SHOWN_IDS=""
 HG_W=880; HG_H=640                  # 回关助手右下角小窗口的大小（看到这个大小的 Chrome 窗口就接管它）
 [ -f "$CONF" ] && . "$CONF"
 APP="Google Chrome"
@@ -32,6 +33,7 @@ WIN_H=$WIN_H
 WIN_ID="$WIN_ID"
 SHOWN=$SHOWN
 PARKED="$PARKED"
+SHOWN_IDS="${SHOWN_IDS:-}"
 EOF
 }
 
@@ -91,34 +93,55 @@ need_ws() {
 check_set() {
   case "$1" in
     ok) return 0 ;;
-    gone:*) echo "工作区窗口（编号 ${WIN_ID}）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个" >&2
-            WIN_ID=""; save; exit 1 ;;
+    gone:*) if [ "${3:-$WIN_ID}" = "$WIN_ID" ]; then
+              echo "工作区窗口（编号 ${WIN_ID}）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个" >&2
+              WIN_ID=""
+            else
+              echo "这个窗口（编号 ${3}）已经关掉了" >&2
+            fi
+            save; exit 1 ;;
     *) echo "摆窗口出错：$1（要摆到：$2，屏幕可用区域：$(screen_area)）" >&2; exit 1 ;;
   esac
 }
 
-do_park() {
-  need_ws
-  local b; b=$(park_bounds)
-  local r; r=$(set_bounds "$WIN_ID" $b)
-  check_set "$r" "$b"
-  SHOWN=0; save
-  echo "工作区停到右下角了（露出 ${PEEK_W}×${PEEK_H}）"
+# 第 N 格的窗口编号：0 = 你设的工作区，1、2… = 自动停过去的小窗口（回关助手、自动回复）
+slot_id() {
+  if [ "${1:-0}" = "0" ]; then need_ws; echo "$WIN_ID"; return; fi
+  chrome_running || { echo "Chrome 没开" >&2; exit 1; }
+  local e
+  for e in ${PARKED:-}; do [ "${e#*:}" = "$1" ] && { echo "${e%%:*}"; return; }; done
+  echo "右下角第 $1 格现在没有窗口（ws status 看看都有哪些）" >&2; exit 1
+}
+is_shown() { case " ${SHOWN_IDS:-} " in *" $1 "*) return 0;; esac; return 1; }
+mark_shown() { local x="" i; for i in ${SHOWN_IDS:-}; do [ "$i" != "$1" ] && x="$x $i"; done; [ "$2" = 1 ] && x="$x $1"; SHOWN_IDS="${x# }"; }
+name_of() { [ "${1:-0}" = "0" ] && echo "工作区" || echo "第 $1 格的窗口"; }
+
+do_park() {   # $1 = 第几格（默认 0）
+  local n="${1:-0}" id; id=$(slot_id "$n") || exit 1
+  local b; b=$(slot_bounds "$n")
+  local r; r=$(set_bounds "$id" $b)
+  check_set "$r" "$b" "$id"
+  mark_shown "$id" 0; [ "$n" = 0 ] && SHOWN=0; save
+  echo "$(name_of "$n")停回右下角了"
 }
 do_show() {
-  need_ws
+  local n="${1:-0}" id; id=$(slot_id "$n") || exit 1
   local b; b=$(show_bounds)
-  local r; r=$(set_bounds "$WIN_ID" $b)
-  check_set "$r" "$b"
-  osascript -l JavaScript - "$WIN_ID" >/dev/null 2>&1 <<'OSA'
+  local r; r=$(set_bounds "$id" $b)
+  check_set "$r" "$b" "$id"
+  osascript -l JavaScript - "$id" >/dev/null 2>&1 <<'OSA'
 function run(argv) {
   var c = Application("Google Chrome"), ws = c.windows();
   for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === String(argv[0])) ws[i].index = 1;
   c.activate();
 }
 OSA
-  SHOWN=1; save
-  echo "工作区拉到屏幕中间了，用完运行 ws park 停回去"
+  mark_shown "$id" 1; [ "$n" = 0 ] && SHOWN=1; save
+  echo "$(name_of "$n")拉到屏幕中间了，用完再按一次停回去"
+}
+do_toggle() {
+  local n="${1:-0}" id; id=$(slot_id "$n") || exit 1
+  if is_shown "$id"; then do_park "$n"; else do_show "$n"; fi
 }
 
 # 守着：回关助手、自动回复各自开的右下角小窗口（880×640）一出现，就停到右下角。
@@ -183,9 +206,13 @@ OSA
     WIN_ID=$(osascript -l JavaScript -e 'String(Application("Google Chrome").windows[0].id())' 2>/dev/null)
     [ -z "$WIN_ID" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
     save; do_park ;;
-  park) do_park ;;
-  show) do_show ;;
-  toggle) if [ "$SHOWN" = "1" ]; then do_park; else do_show; fi ;;
+  park)
+    if [ "${2:-}" = "all" ]; then
+      [ -n "$WIN_ID" ] && do_park 0
+      for e in ${PARKED:-}; do do_park "${e#*:}"; done
+    else do_park "${2:-0}"; fi ;;
+  show) do_show "${2:-0}" ;;
+  toggle) do_toggle "${2:-0}" ;;
   peek)
     [ $# -ge 3 ] || { echo "用法：ws peek 宽 高（比如 ws peek 520 220）"; exit 1; }
     PEEK_W=$2; PEEK_H=$3; save
@@ -220,23 +247,26 @@ EOF
     echo "第一次会弹出「允许控制 Google Chrome」的提示，点「好」。"
     "$DEST" app ;;
   app)
-    # 做一个「工作区.app」：点一下 = ws toggle（可以拖进程序坞）
+    # 做几个 app：「工作区.app」= ws toggle（你设的工作区），「工作区1.app」「工作区2.app」= 右下角第 1、2 格的窗口
     DEST="$CONF_DIR/ws"
     [ -x "$DEST" ] || { cp "$0" "$DEST"; chmod +x "$DEST"; }
     mkdir -p "$HOME/Applications"
-    APPDIR="$HOME/Applications/工作区.app"
-    rm -rf "$APPDIR"
-    osacompile -o "$APPDIR" -e "do shell script quoted form of \"${DEST}\" & \" toggle\"" \
-      && echo "做好了：${APPDIR}（访达 → 前往 → 个人 → 应用程序 里能看到，拖进程序坞，点一下就拉出 / 收回工作区）" \
-      || echo "没做成（osacompile 出错）"
-    open -R "$APPDIR" 2>/dev/null ;;
+    for n in 0 1 2; do
+      if [ $n = 0 ]; then APPDIR="$HOME/Applications/工作区.app"; else APPDIR="$HOME/Applications/工作区${n}.app"; fi
+      rm -rf "$APPDIR"
+      osacompile -o "$APPDIR" -e "do shell script quoted form of \"${DEST}\" & \" toggle ${n}\"" \
+        && echo "做好了：${APPDIR}" || echo "没做成：${APPDIR}（osacompile 出错）"
+    done
+    echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1 / 工作区2 = 右下角第 1 / 2 格的窗口"
+    open -R "$HOME/Applications/工作区.app" 2>/dev/null ;;
   uninstall)
     PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
     launchctl unload "$PL" 2>/dev/null; rm -f "$PL"
     echo "取消了开机自动守着（ws 命令还能用）" ;;
   status)
     echo "工作区窗口：${WIN_ID:-还没有}   现在：$([ "$SHOWN" = "1" ] && echo 拉出来在用 || echo 停在右下角)"
+    for e in ${PARKED:-}; do echo "右下角第 ${e#*:} 格：窗口 ${e%%:*}$(is_shown "${e%%:*}" && echo "（拉出来在用）")"; done
     echo "窗口大小：${WIN_W}×${WIN_H}   露出：${PEEK_W}×${PEEK_H}   屏幕可用区域：$(screen_area)"
     launchctl list 2>/dev/null | grep -q com.momomo.ws && echo "开机自动守着：开着" || echo "开机自动守着：没开（ws install 打开）" ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
