@@ -94,8 +94,7 @@ async function openCornerWindow(url) {
   const existing = await cornerWinId();
   if (existing != null) {
     try {
-      /* 沿用旧的窗口时也按 880×640 摆回右下角：之前出屏的窗口（v1.1.5/v1.1.6）要拉回来，不然还留在屏外 */
-      await chrome.windows.update(existing, { width: g.width, height: g.height, ...(g.left != null ? { left: Math.max(0, g.left), top: Math.max(0, g.top) } : {}) });
+      /* 沿用旧的窗口时不再挪它：Mac 上的 ws 会把它停到屏幕右下角（工作区），挪回来反而会闪一下 */
       const tabs = await chrome.tabs.query({ windowId: existing });
       const hit = tabs.find((t) => /^https:\/\/(x|twitter)\.com\/home/.test(t.url || ""));
       if (hit) { await chrome.tabs.update(hit.id, { url, active: true }); return hit; }
@@ -149,63 +148,22 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   return false;
 });
-/* 工作区：Mac 上用 ws 停在屏幕右下角、大半在屏幕外的那个 Chrome 窗口。
- * 认法：露在屏幕里的面积不到 60% 的普通窗口（不算自动回复自己的右下角小窗口）；
- * 你用 ws show 把它拉出来的时候认不出，就用上次认出来的那个 */
-async function wsWindow() {
-  let displays = [];
-  try { displays = await chrome.system.display.getInfo(); } catch (e) { /* 没有权限 */ }
-  const corner = await cornerWinId();
-  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((w) => w.id !== corner);
-  const shown = (w) => {
-    let a = 0;
-    for (const d of displays) {
-      const r = d.bounds;
-      const x = Math.max(0, Math.min(w.left + w.width, r.left + r.width) - Math.max(w.left, r.left));
-      const y = Math.max(0, Math.min(w.top + w.height, r.top + r.height) - Math.max(w.top, r.top));
-      a += x * y;
-    }
-    return a / Math.max(1, w.width * w.height);
-  };
-  const { xrfWsWin } = await chrome.storage.local.get(["xrfWsWin"]);
-  if (displays.length) {
-    const hits = wins.filter((w) => w.state === "normal" && shown(w) < 0.6).sort((a, b) => shown(a) - shown(b));
-    /* 右下角停着好几个窗口（比如回关助手的那个也被 ws 停过去了）：认准上次用的那个，不换来换去 */
-    const hit = hits.find((w) => w.id === xrfWsWin) || hits[0];
-    if (hit) { if (hit.id !== xrfWsWin) await chrome.storage.local.set({ xrfWsWin: hit.id }); return hit.id; }
-  }
-  return xrfWsWin && wins.some((w) => w.id === xrfWsWin) ? xrfWsWin : null;
-}
-
-/* 专用的 X 页面：有工作区就开在工作区里（跑完不关工作区）；没有工作区才用右下角小窗口（跑完自动关） */
 async function ownTab() {
-  const ws = await wsWindow();
   const { xrfOwnTab } = await chrome.storage.local.get(["xrfOwnTab"]);
   if (xrfOwnTab) {
     try {
-      let t = await chrome.tabs.get(xrfOwnTab);
-      /* 只复用已经在工作区 / 小窗口里的专用页面；旧版留在主窗口里的那一页不再接管，留在原地当普通标签页 */
+      const t = await chrome.tabs.get(xrfOwnTab);
+      /* 只复用已经在小窗口里的专用页面；旧版留在主窗口里的那一页不再接管，留在原地当普通标签页 */
       const corner = await cornerWinId();
-      const home = (ws != null && t.windowId === ws) || (corner != null && t.windowId === corner);
-      if (home && /^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
-        await chrome.tabs.update(t.id, { active: true });           // 在窗口里切到前面：在后台的页面 Chrome 会把它放慢
+      if (corner != null && t.windowId === corner && /^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
+        await chrome.tabs.update(t.id, { active: true });           // 在小窗口里切到前面：在后台的页面 Chrome 会把它放慢
         if (!(await ping(t.id))) await chrome.tabs.reload(t.id);    // 插件更新过 / 页面卡住：刷新一下
         return t;
       }
     } catch (e) { /* 已经被关掉了 */ }
   }
-  let t;
-  if (ws != null) {
-    const before = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    t = await chrome.tabs.create({ url: "https://x.com/home", windowId: ws, active: true });
-    /* 有的系统上在工作区开页面会把焦点带过去：还给你原来在用的窗口 */
-    const now = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    if (before && before.id !== ws && now && now.id === ws) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
-    bgLog("在工作区（右下角 ws 窗口）里开始", "info");
-  } else {
-    t = await openCornerWindow("https://x.com/home");
-    if (!t) throw new Error("小窗口没打开");
-  }
+  const t = await openCornerWindow("https://x.com/home");
+  if (!t) throw new Error("小窗口没打开");
   await chrome.storage.local.set({ xrfOwnTab: t.id });
   return t;
 }

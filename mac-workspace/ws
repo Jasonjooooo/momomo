@@ -9,7 +9,7 @@
 #   ws toggle     在 show / park 之间切换
 #   ws peek 宽 高  露出多大（默认 520 220）
 #   ws size 宽 高  工作区窗口完整多大（默认 1280 820）
-#   ws watch      守着：回关助手每次把它的右下角小窗口（880×640）摆回屏幕里，几秒内就把它停回右下角
+#   ws watch      守着：回关助手 / 自动回复开的右下角小窗口（880×640）一出现，就各自停到右下角
 #   ws install    开机自动守着（装成登录项），并让终端里能直接敲 ws
 #   ws uninstall  取消开机自动守着
 #   ws app        做一个「工作区.app」，放进程序坞，点一下就拉出 / 收回
@@ -120,26 +120,28 @@ OSA
   echo "工作区拉到屏幕中间了，用完运行 ws park 停回去"
 }
 
-# 守着：看到回关助手的小窗口（880×640）就接管成工作区、停到右下角。你自己用 ws show 拉出来的时候不动它
+# 守着：回关助手、自动回复各自开的右下角小窗口（880×640）一出现，就停到右下角（每个窗口各停各的，互不占用）。
+# 你用 ws set / ws new 设的工作区不受影响；ws show 拉出来的时候也不动它
 watch_once() {
   chrome_running || return 0
-  local line
-  line=$(osascript -l JavaScript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
+  local ids
+  ids=$(osascript -l JavaScript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
 function run(argv) {
-  var hw = +argv[0], hh = +argv[1], ws = Application("Google Chrome").windows();
+  var hw = +argv[0], hh = +argv[1], ws = Application("Google Chrome").windows(), out = [];
   for (var i = 0; i < ws.length; i++) {
     var b = ws[i].bounds();
-    if (Math.abs(b.width - hw) <= 4 && Math.abs(b.height - hh) <= 4) return String(ws[i].id());
+    if (Math.abs(b.width - hw) <= 4 && Math.abs(b.height - hh) <= 4) out.push(String(ws[i].id()));
   }
-  return "";
+  return out.join(" ");
 }
 OSA
 )
-  if [ -n "$line" ]; then
-    WIN_ID="$line"; SHOWN=0; save
-    set_bounds "$WIN_ID" $(park_bounds) >/dev/null 2>&1
-    echo "$(date '+%H:%M:%S') 回关助手的小窗口 → 停到右下角"
-  fi
+  [ -z "$ids" ] && return 0
+  local b; b=$(park_bounds)
+  for id in $ids; do
+    set_bounds "$id" $b >/dev/null 2>&1
+    echo "$(date '+%H:%M:%S') 小窗口 ${id} → 停到右下角"
+  done
 }
 
 case "${1:-help}" in
@@ -172,7 +174,7 @@ OSA
     [ -n "$WIN_ID" ] && [ "$SHOWN" != "1" ] && do_park || echo "窗口大小改成 ${WIN_W}×${WIN_H}" ;;
   watch)
     echo "守着工作区（Ctrl+C 停止）……"
-    while true; do watch_once; sleep 3; done ;;
+    while true; do watch_once; sleep 1; done ;;
   install)
     DEST="$CONF_DIR/ws"
     cp "$0" "$DEST"; chmod +x "$DEST"
