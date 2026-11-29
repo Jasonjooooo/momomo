@@ -60,29 +60,23 @@ show_bounds() {
   echo "$x $y $((x + w)) $((y + h))"
 }
 
-# 把窗口 id=$1 摆到「左 上 右 下」=$2..$5；窗口不在了返回 1
+# 把窗口 id=$1 摆到「左 上 右 下」=$2..$5。用 JavaScript（JXA）：Chrome 的窗口编号很大，AppleScript 的整数装不下
 set_bounds() {
-  osascript - "$@" <<'OSA' 2>&1
-on run argv
-  set wid to (item 1 of argv) as integer
-  set bb to {(item 2 of argv) as integer, (item 3 of argv) as integer, (item 4 of argv) as integer, (item 5 of argv) as integer}
-  tell application "Google Chrome"
-    set ids to {}
-    repeat with w in windows
-      set end of ids to (id of w) as text
-      if ((id of w) as text) is ((wid) as text) then
-        try
-          set bounds of w to bb
-        on error msg number n
-          return "err:" & n & " " & msg
-        end try
-        return "ok"
-      end if
-    end repeat
-  end tell
-  set AppleScript's text item delimiters to ","
-  return "gone:" & (ids as text)
-end run
+  osascript -l JavaScript - "$@" <<'OSA' 2>&1
+function run(argv) {
+  var c = Application("Google Chrome"), ws = c.windows(), ids = [];
+  var l = +argv[1], t = +argv[2], r = +argv[3], b = +argv[4];
+  for (var i = 0; i < ws.length; i++) {
+    var id = String(ws[i].id());
+    ids.push(id);
+    if (id === String(argv[0])) {
+      try { ws[i].bounds = { x: l, y: t, width: r - l, height: b - t }; }
+      catch (e) { return "err:" + e.message; }
+      return "ok";
+    }
+  }
+  return "gone:" + ids.join(",");
+}
 OSA
 }
 
@@ -95,7 +89,7 @@ need_ws() {
 check_set() {
   case "$1" in
     ok) return 0 ;;
-    gone:*) echo "工作区窗口（编号 $WIN_ID）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个"
+    gone:*) echo "工作区窗口（编号 ${WIN_ID}）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个"
             WIN_ID=""; save; exit 1 ;;
     *) echo "摆窗口出错：$1"; echo "（要摆到：$2，屏幕可用区域：$(screen_area)）"; exit 1 ;;
   esac
@@ -114,16 +108,12 @@ do_show() {
   local b; b=$(show_bounds)
   local r; r=$(set_bounds "$WIN_ID" $b)
   check_set "$r" "$b"
-  osascript - "$WIN_ID" >/dev/null 2>&1 <<'OSA'
-on run argv
-  set wid to (item 1 of argv) as integer
-  tell application "Google Chrome"
-    repeat with w in windows
-      if id of w is wid then set index of w to 1
-    end repeat
-    activate
-  end tell
-end run
+  osascript -l JavaScript - "$WIN_ID" >/dev/null 2>&1 <<'OSA'
+function run(argv) {
+  var c = Application("Google Chrome"), ws = c.windows();
+  for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === String(argv[0])) ws[i].index = 1;
+  c.activate();
+}
 OSA
   SHOWN=1; save
   echo "工作区拉到屏幕中间了，用完运行 ws park 停回去"
@@ -133,20 +123,15 @@ OSA
 watch_once() {
   chrome_running || return 0
   local line
-  line=$(osascript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
-on run argv
-  set hw to (item 1 of argv) as integer
-  set hh to (item 2 of argv) as integer
-  tell application "Google Chrome"
-    repeat with w in windows
-      set b to bounds of w
-      set ww to (item 3 of b) - (item 1 of b)
-      set wh to (item 4 of b) - (item 2 of b)
-      if ww >= hw - 4 and ww <= hw + 4 and wh >= hh - 4 and wh <= hh + 4 then return (id of w) as text
-    end repeat
-  end tell
-  return ""
-end run
+  line=$(osascript -l JavaScript - "$HG_W" "$HG_H" <<'OSA' 2>/dev/null
+function run(argv) {
+  var hw = +argv[0], hh = +argv[1], ws = Application("Google Chrome").windows();
+  for (var i = 0; i < ws.length; i++) {
+    var b = ws[i].bounds();
+    if (Math.abs(b.width - hw) <= 4 && Math.abs(b.height - hh) <= 4) return String(ws[i].id());
+  }
+  return "";
+}
 OSA
 )
   if [ -n "$line" ]; then
@@ -158,19 +143,19 @@ OSA
 
 case "${1:-help}" in
   new)
-    WIN_ID=$(osascript <<'OSA' 2>/dev/null
-tell application "Google Chrome"
-  set w to make new window
-  set URL of active tab of w to "https://x.com/home"
-  return (id of w) as text
-end tell
+    WIN_ID=$(osascript -l JavaScript <<'OSA' 2>/dev/null
+var c = Application("Google Chrome");
+c.Window().make();
+var w = c.windows[0];
+w.activeTab.url = "https://x.com/home";
+String(w.id());
 OSA
 )
     [ -z "$WIN_ID" ] && { echo "没能新开 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
     save; do_park ;;
   set)
     chrome_running || { echo "Chrome 没开"; exit 1; }
-    WIN_ID=$(osascript -e 'tell application "Google Chrome" to get (id of front window) as text' 2>/dev/null)
+    WIN_ID=$(osascript -l JavaScript -e 'String(Application("Google Chrome").windows[0].id())' 2>/dev/null)
     [ -z "$WIN_ID" ] && { echo "没找到 Chrome 窗口（第一次用要在弹出的提示里允许「终端」控制 Google Chrome）"; exit 1; }
     save; do_park ;;
   park) do_park ;;
