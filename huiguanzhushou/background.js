@@ -364,35 +364,27 @@ function openSchedulePage() {
   chrome.tabs.create({ url: chrome.runtime.getURL("schedule.html") });
 }
 
-/* ---------- 工作区：右下角窗口（定时自动互关 / 回帖专用） ----------
- * 时间工作流到点叫「打开待关注池 / 抓取待回复评论」时，不动主窗口，在「工作区」窗口里跑。
- * 工作区是一个完整大小的 Chrome 窗口，摆在屏幕右下角，只露出左上角一块（标签栏、地址栏和一点页面），其余在屏幕外。
- *
- * Chrome 的限制：插件自己摆窗口时，窗口至少一半要在屏幕里（不然报 Invalid value for bounds）。
- * 但你用鼠标拖不受这个限制。所以：
- *   1. 插件第一次开工作区时，摆到「允许的最靠外」的位置（右下角，露出大约一半）；
- *   2. 你把它拖到想要的位置（只露左上角一块），插件记住，以后不再动它；
- *   3. 工作区窗口一直开着就一直复用；被关掉了，下次先试着按你上次拖好的位置开，Chrome 不让就退回第 1 步，再拖一次。
- * 右键插件图标：「打开工作区」/「把工作区拉回屏幕里」（找不到它的时候用）。 */
-const WS_W = 1280, WS_H = 820;            // 工作区窗口的完整大小
-async function wsScreen() {
+/* ---------- 右下角窗口（定时自动互关 / 回帖专用） ----------
+ * 时间工作流到点叫「打开待关注池 / 抓取待回复评论」时，不动主窗口：
+ * 在屏幕右下角开一个 880×640 的新窗口（不抢焦点），界面在里面跑，主窗口继续后台干活。
+ * 注意：Chrome 不让窗口大半出屏（bounds 至少 50% 要在可见屏幕里），v2.32.0 试过「原大小、只露一小块、
+ * 其余溢出屏幕」，会被 Chrome 拒绝（Invalid value for bounds），所以改回整个窗口都在屏内的 880×640。
+ * 想再大一点可以，但窗口至少一半得在屏内。
+ * 同一个窗口复用：上一次的窗口还在，就按这个尺寸摆好、复用它，不攒一堆窗口。 */
+const CORNER_W = 880, CORNER_H = 640;     // 右下角窗口大小；想改大改小告诉我数字就行
+/* 右下角位置：拿屏幕工作区（扣掉菜单栏和 Dock），定位在主窗口所在的那个显示器上 */
+async function cornerGeometry() {
   const main = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  let left = null, top = null;
   try {
     const displays = await chrome.system.display.getInfo();
     const cx = main ? main.left + main.width / 2 : 0, cy = main ? main.top + main.height / 2 : 0;
     const d = displays.find((x) => cx >= x.bounds.left && cx < x.bounds.left + x.bounds.width && cy >= x.bounds.top && cy < x.bounds.top + x.bounds.height) || displays[0];
-    return d.workArea;                     // 扣掉菜单栏和 Dock
-  } catch (e) {
-    return main ? { left: main.left, top: main.top, width: main.width, height: main.height } : { left: 0, top: 0, width: 1440, height: 900 };
-  }
-}
-/* 插件能摆的最靠外的位置：宽、高各露 75%（面积约 56%，过 Chrome 的一半线；窗口边框也算面积，所以留点余量） */
-function wsParked(wa, w, h) {
-  return { width: w, height: h, left: Math.round(wa.left + wa.width - w * 0.75), top: Math.round(wa.top + wa.height - h * 0.75) };
-}
-function wsInside(wa, w, h) {
-  w = Math.min(w, wa.width); h = Math.min(h, wa.height);
-  return { width: w, height: h, left: wa.left + wa.width - w, top: wa.top + wa.height - h };
+    const wa = d.workArea;
+    left = wa.left + wa.width - CORNER_W; top = wa.top + wa.height - CORNER_H;
+  } catch (e) { /* 没有 system.display 权限就退回主窗口的范围 */ }
+  if (left == null && main) { left = main.left + main.width - CORNER_W; top = main.top + main.height - CORNER_H; }
+  return { width: CORNER_W, height: CORNER_H, left, top };
 }
 async function cornerWinId() {
   const v = await chrome.storage.local.get(["xfbCornerWin"]);
@@ -401,69 +393,25 @@ async function cornerWinId() {
   try { const w = await chrome.windows.get(id); return w ? id : null; }
   catch (e) { return null; }
 }
-/* 新开工作区：Chrome 新建窗口时会把它整个摆进屏幕，所以先在屏幕右下角开好，
- * 再挪到你上次拖好的位置；Chrome 不让（露出不到一半）就挪到允许的最靠外的位置 */
-async function wsCreate(url) {
-  const wa = await wsScreen();
-  const saved = (await chrome.storage.local.get(["xfbCornerBounds"])).xfbCornerBounds;
-  const w = (saved && saved.width) || WS_W, h = (saved && saved.height) || WS_H;
-  const inside = wsInside(wa, w, h);
-  let win;
-  try { win = await chrome.windows.create({ url, type: "normal", focused: false, ...inside }); }
-  catch (e) { win = await chrome.windows.create({ url, type: "normal", focused: false }); }
-  await chrome.storage.local.set({ xfbCornerWin: win.id, xfbCornerMoving: Date.now() });
-  for (const b of [saved, wsParked(wa, w, h)].filter(Boolean)) {
-    try { await chrome.windows.update(win.id, { left: b.left, top: b.top }); break; }
-    catch (e) { /* Chrome 不让：试下一个 */ }
-  }
-  await chrome.storage.local.remove("xfbCornerMoving");
-  return win;
-}
-/* 在工作区里打开 url；match 用来复用同类标签页（比如已经开着待关注池，就在那一页打开）。
- * 工作区开着就直接用，不改它的位置和大小（你拖好的位置保持不变） */
+/* 在右下角窗口里打开 url；match 用来复用同类标签页（比如已经开着待关注池，就在那一页打开） */
 async function openCornerWindow(url, match) {
+  const g = await cornerGeometry();
   const existing = await cornerWinId();
   if (existing != null) {
     try {
+      /* 沿用旧的窗口时也按 880×640 摆回右下角：之前出屏的窗口（v2.32.0）要拉回来，不然还留在屏外 */
+      await chrome.windows.update(existing, { width: g.width, height: g.height, ...(g.left != null ? { left: Math.max(0, g.left), top: Math.max(0, g.top) } : {}) });
       const tabs = await chrome.tabs.query({ windowId: existing });
       const hit = match && tabs.find((t) => t.url && match(t.url));
       if (hit) { await chrome.tabs.update(hit.id, { url, active: true }); return hit; }
       return await chrome.tabs.create({ url, windowId: existing, active: true });
     } catch (e) { /* 窗口没了，往下新建 */ }
   }
-  const win = await wsCreate(url);
+  const win = await chrome.windows.create({ url, type: "normal", width: g.width, height: g.height, ...(g.left != null ? { left: Math.max(0, g.left), top: Math.max(0, g.top) } : {}), focused: false });
+  await chrome.storage.local.set({ xfbCornerWin: win.id });
   const tabs = await chrome.tabs.query({ windowId: win.id });
   return tabs[0] || null;
 }
-/* 你拖动 / 拉大工作区：记住，下次照这个开 */
-try {
-  chrome.windows.onBoundsChanged.addListener(async (w) => {
-    if (w.id !== (await cornerWinId())) return;
-    const v = await chrome.storage.local.get(["xfbCornerMoving"]);
-    if (v.xfbCornerMoving && Date.now() - v.xfbCornerMoving < 5000) return;      // 插件自己在挪，不算你拖的
-    chrome.storage.local.set({ xfbCornerBounds: { left: w.left, top: w.top, width: w.width, height: w.height } });
-  });
-} catch (e) { /* 旧版 Chrome 没有这个事件 */ }
-chrome.windows.onRemoved.addListener(async (id) => {
-  const v = await chrome.storage.local.get(["xfbCornerWin"]);
-  if (v.xfbCornerWin === id) chrome.storage.local.remove("xfbCornerWin");
-});
-async function wsOpen() {
-  const id = await cornerWinId();
-  if (id != null) return;
-  await wsCreate("https://x.com/home");
-}
-/* 找不到工作区（拖得太远）：整个拉回屏幕右下角，并切到前面 */
-async function wsBringBack() {
-  const wa = await wsScreen();
-  let id = await cornerWinId();
-  if (id == null) id = (await wsCreate("https://x.com/home")).id;
-  const w = await chrome.windows.get(id);
-  await chrome.storage.local.set({ xfbCornerMoving: Date.now() });
-  await chrome.windows.update(id, { ...wsInside(wa, w.width, w.height), focused: true });
-  setTimeout(() => chrome.storage.local.remove("xfbCornerMoving"), 1500);
-}
-
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === "local" && (ch.remindOn || ch.remindMin)) arm();
 });
@@ -600,8 +548,6 @@ function setupMenus() {
       chrome.contextMenus.create({ id: "xfb-inbox", title: "待回复评论", contexts: ["action"] });
       chrome.contextMenus.create({ id: "xfb-sched", title: "发帖排期表", contexts: ["action"] });
       chrome.contextMenus.create({ id: "xfb-hot", title: "热点雷达", contexts: ["action"] });
-      chrome.contextMenus.create({ id: "xfb-ws", title: "打开工作区（右下角窗口）", contexts: ["action"] });
-      chrome.contextMenus.create({ id: "xfb-ws-back", title: "把工作区拉回屏幕里（找不到它的时候用）", contexts: ["action"] });
     });
   } catch (e) { /* 忽略 */ }
 }
@@ -614,8 +560,6 @@ try {
     if (info.menuItemId === "xfb-inbox") openInboxPage();
     if (info.menuItemId === "xfb-sched") openSchedulePage();
     if (info.menuItemId === "xfb-hot") openHotPage();
-    if (info.menuItemId === "xfb-ws") wsOpen();
-    if (info.menuItemId === "xfb-ws-back") wsBringBack();
   });
 } catch (e) { /* 忽略 */ }
 
