@@ -12,6 +12,7 @@
 #   ws watch      守着：回关助手每次把它的右下角小窗口（880×640）摆回屏幕里，几秒内就把它停回右下角
 #   ws install    开机自动守着（装成登录项），并让终端里能直接敲 ws
 #   ws uninstall  取消开机自动守着
+#   ws app        做一个「工作区.app」，放进程序坞，点一下就拉出 / 收回
 #   ws status     看看现在的设置
 set -u
 CONF_DIR="$HOME/Library/Application Support/ws"
@@ -192,7 +193,19 @@ EOF
     launchctl unload "$PL" 2>/dev/null; launchctl load "$PL"
     grep -q 'alias ws=' "$HOME/.zshrc" 2>/dev/null || echo "alias ws='\"$DEST\"'" >> "$HOME/.zshrc"
     echo "装好了：开机自动守着工作区；新开一个终端窗口就能直接敲 ws。"
-    echo "第一次会弹出「允许控制 Google Chrome」的提示，点「好」。" ;;
+    echo "第一次会弹出「允许控制 Google Chrome」的提示，点「好」。"
+    "$DEST" app ;;
+  app)
+    # 做一个「工作区.app」：点一下 = ws toggle（可以拖进程序坞）
+    DEST="$CONF_DIR/ws"
+    [ -x "$DEST" ] || { cp "$0" "$DEST"; chmod +x "$DEST"; }
+    mkdir -p "$HOME/Applications"
+    APPDIR="$HOME/Applications/工作区.app"
+    rm -rf "$APPDIR"
+    osacompile -o "$APPDIR" -e "do shell script quoted form of \"${DEST}\" & \" toggle\"" \
+      && echo "做好了：${APPDIR}（访达 → 前往 → 个人 → 应用程序 里能看到，拖进程序坞，点一下就拉出 / 收回工作区）" \
+      || echo "没做成（osacompile 出错）"
+    open -R "$APPDIR" 2>/dev/null ;;
   uninstall)
     PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
     launchctl unload "$PL" 2>/dev/null; rm -f "$PL"
