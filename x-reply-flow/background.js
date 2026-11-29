@@ -59,12 +59,104 @@ async function runningTab() {
   for (const tab of await chrome.tabs.query({ url: X_URLS })) { const r = await ping(tab.id); if (r && r.running) return tab.id; }
   return null;
 }
+/* ---------- 右下角窗口（时间工作流到点自动开始时用） ----------
+ * 到点开始一轮自动回复时，不动主窗口：在屏幕右下角开一个 880×640 的新窗口（不抢焦点），
+ * 专用的 X 页面在里面跑，主窗口继续后台干活。
+ * 注意：Chrome 不让窗口大半出屏（bounds 至少 50% 要在可见屏幕里），之前「原大小、只露一小块、
+ * 其余溢出屏幕」的做法会被 Chrome 拒绝（Invalid value for bounds），所以改回整个窗口都在屏内的
+ * 880×640。想再大一点可以，但窗口至少一半得在屏内。
+ * 同一个窗口复用：上一次的窗口还在，就按这个尺寸摆好、复用它，不攒一堆窗口。 */
+const CORNER_W = 880, CORNER_H = 640;     // 右下角窗口大小；想改大改小告诉我数字就行
+/* 右下角位置：拿屏幕工作区（扣掉菜单栏和 Dock），定位在主窗口所在的那个显示器上 */
+async function cornerGeometry() {
+  const main = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  let left = null, top = null;
+  try {
+    const displays = await chrome.system.display.getInfo();
+    const cx = main ? main.left + main.width / 2 : 0, cy = main ? main.top + main.height / 2 : 0;
+    const d = displays.find((x) => cx >= x.bounds.left && cx < x.bounds.left + x.bounds.width && cy >= x.bounds.top && cy < x.bounds.top + x.bounds.height) || displays[0];
+    const wa = d.workArea;
+    left = wa.left + wa.width - CORNER_W; top = wa.top + wa.height - CORNER_H;
+  } catch (e) { /* 没有 system.display 权限就退回主窗口的范围 */ }
+  if (left == null && main) { left = main.left + main.width - CORNER_W; top = main.top + main.height - CORNER_H; }
+  return { width: CORNER_W, height: CORNER_H, left, top };
+}
+async function cornerWinId() {
+  const v = await chrome.storage.local.get(["xrfCornerWin"]);
+  const id = v.xrfCornerWin;
+  if (!id) return null;
+  try { const w = await chrome.windows.get(id); return w ? id : null; }
+  catch (e) { return null; }
+}
+/* 在右下角窗口里打开 url；已经开着首页标签页就直接用它 */
+async function openCornerWindow(url) {
+  const g = await cornerGeometry();
+  const existing = await cornerWinId();
+  if (existing != null) {
+    try {
+      /* 沿用旧的窗口时也按 880×640 摆回右下角：之前出屏的窗口（v1.1.5/v1.1.6）要拉回来，不然还留在屏外 */
+      await chrome.windows.update(existing, { width: g.width, height: g.height, ...(g.left != null ? { left: Math.max(0, g.left), top: Math.max(0, g.top) } : {}) });
+      const tabs = await chrome.tabs.query({ windowId: existing });
+      const hit = tabs.find((t) => /^https:\/\/(x|twitter)\.com\/home/.test(t.url || ""));
+      if (hit) { await chrome.tabs.update(hit.id, { url, active: true }); return hit; }
+      return await chrome.tabs.create({ url, windowId: existing, active: true });
+    } catch (e) { /* 小窗口没了，往下新建 */ }
+  }
+  const win = await chrome.windows.create({ url, type: "normal", width: g.width, height: g.height, ...(g.left != null ? { left: Math.max(0, g.left), top: Math.max(0, g.top) } : {}), focused: false });
+  await chrome.storage.local.set({ xrfCornerWin: win.id });
+  const tabs = await chrome.tabs.query({ windowId: win.id });
+  return tabs[0] || null;
+}
+
+/* 往日志里写一行（弹窗和时间工作流都能看到） */
+async function bgLog(text, level = "info") {
+  try {
+    const { xrfLog = [] } = await chrome.storage.local.get(["xrfLog"]);
+    xrfLog.push({ t: Date.now(), text, level });
+    await chrome.storage.local.set({ xrfLog: xrfLog.slice(-200) });
+  } catch (e) { /* 写不进就不写 */ }
+}
+
+/* 这一轮跑完了：如果跑的是右下角窗口里的专用页面，就把那个窗口关掉。
+ * 只认页面脚本跑完时发来的 xrf-run-ended（不是看状态变化——刷新页面时也会写一次「任务中断」，那次不能关）。
+ * 消息里自带是哪个标签页发来的（sender.tab），直接认这个，不靠 xrfRunTag：
+ * 弹窗手动在主窗口跑的那轮不管；手动在右下角窗口里跑的那轮照样关。
+ * 右下角窗口里还有别的轮在跑也不关。
+ * 修复 1.1.4/1.1.5 没关掉的原因：原来监听里直接 return false 就撒手不管了，
+ * 后台服务进程可能在关窗的几步等待中途被 Chrome 挂起，关窗没走完就没了。
+ * 现在 return true 并等关完再回消息，进程会一直活到关完为止。 */
+async function closeCornerWindowIfDone(senderTab) {
+  const corner = await cornerWinId();
+  if (corner == null) return "no-window";
+  if (!senderTab || senderTab.windowId !== corner) return "not-corner";   // 这一轮不是在右下角窗口里跑的
+  for (const tb of await chrome.tabs.query({ windowId: corner })) {
+    const r = await ping(tb.id);
+    if (r && r.running) return "still-running";   // 右下角窗口里还有别的轮在跑
+  }
+  try { await chrome.windows.remove(corner); } catch (e) { return "already-closed"; }
+  await chrome.storage.local.remove(["xrfCornerWin", "xrfOwnTab"]);
+  return "closed";
+}
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg && msg.type === "xrf-run-ended") {
+    /* return true：等关窗走完再回消息，后台进程不会中途被挂起 */
+    closeCornerWindowIfDone(sender.tab).then((r) => {
+      if (r === "closed") bgLog("✅ 这一轮跑完了，右下角窗口已自动关掉", "ok");
+      else if (r === "still-running") bgLog("右下角窗口里还有一轮在跑，这次没关", "warn");
+      reply({ ok: true, closed: r === "closed" });
+    }).catch(() => reply({ ok: false }));
+    return true;
+  }
+  return false;
+});
 /* 工作区：Mac 上用 ws 停在屏幕右下角、大半在屏幕外的那个 Chrome 窗口。
- * 认法：露在屏幕里的面积不到 60% 的普通窗口；你用 ws show 把它拉出来的时候认不出，就用上次认出来的那个 */
+ * 认法：露在屏幕里的面积不到 60% 的普通窗口（不算自动回复自己的右下角小窗口）；
+ * 你用 ws show 把它拉出来的时候认不出，就用上次认出来的那个 */
 async function wsWindow() {
   let displays = [];
   try { displays = await chrome.system.display.getInfo(); } catch (e) { /* 没有权限 */ }
-  const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const corner = await cornerWinId();
+  const wins = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((w) => w.id !== corner);
   const shown = (w) => {
     let a = 0;
     for (const d of displays) {
@@ -83,34 +175,35 @@ async function wsWindow() {
   return xrfWsWin && wins.some((w) => w.id === xrfWsWin) ? xrfWsWin : null;
 }
 
-/* 自动回复专用的 X 页面：第一次新开一个，以后一直用它，不碰你自己正在看的 X 页面。
- * 有工作区就开在工作区里（已经开在别的窗口的，挪进工作区），不抢你主窗口的焦点 */
+/* 专用的 X 页面：有工作区就开在工作区里（跑完不关工作区）；没有工作区才用右下角小窗口（跑完自动关） */
 async function ownTab() {
   const ws = await wsWindow();
-  const before = ws ? await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null) : null;
-  const t = await ownTab0(ws);
-  /* 有的系统上在工作区开页面会把焦点带过去：还给你原来在用的窗口 */
-  if (before && before.id !== ws) {
-    const now = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    if (now && now.id === ws) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
-  }
-  return t;
-}
-async function ownTab0(ws) {
   const { xrfOwnTab } = await chrome.storage.local.get(["xrfOwnTab"]);
   if (xrfOwnTab) {
     try {
       let t = await chrome.tabs.get(xrfOwnTab);
-      if (/^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
-        if (ws && t.windowId !== ws) t = await chrome.tabs.move(t.id, { windowId: ws, index: -1 });
-        await chrome.tabs.update(t.id, { active: true });           // 切到前面：在后台的页面 Chrome 会把它放慢
+      /* 只复用已经在工作区 / 小窗口里的专用页面；旧版留在主窗口里的那一页不再接管，留在原地当普通标签页 */
+      const corner = await cornerWinId();
+      const home = (ws != null && t.windowId === ws) || (corner != null && t.windowId === corner);
+      if (home && /^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
+        await chrome.tabs.update(t.id, { active: true });           // 在窗口里切到前面：在后台的页面 Chrome 会把它放慢
         if (!(await ping(t.id))) await chrome.tabs.reload(t.id);    // 插件更新过 / 页面卡住：刷新一下
         return t;
       }
     } catch (e) { /* 已经被关掉了 */ }
   }
-  const w = ws ? { id: ws } : await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-  const t = await chrome.tabs.create({ url: "https://x.com/home", active: true, ...(w ? { windowId: w.id } : {}) });
+  let t;
+  if (ws != null) {
+    const before = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    t = await chrome.tabs.create({ url: "https://x.com/home", windowId: ws, active: true });
+    /* 有的系统上在工作区开页面会把焦点带过去：还给你原来在用的窗口 */
+    const now = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    if (before && before.id !== ws && now && now.id === ws) await chrome.windows.update(before.id, { focused: true }).catch(() => {});
+    bgLog("在工作区（右下角 ws 窗口）里开始", "info");
+  } else {
+    t = await openCornerWindow("https://x.com/home");
+    if (!t) throw new Error("小窗口没打开");
+  }
   await chrome.storage.local.set({ xrfOwnTab: t.id });
   return t;
 }

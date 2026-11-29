@@ -566,6 +566,8 @@
       run.active = false;
       run.paused = false;
       publish();
+      /* 这一轮跑完了（跑完、点了停止、出错都一样）：告诉后台一声，小窗口可以关了 */
+      try { chrome.runtime.sendMessage({ type: "xrf-run-ended" }, () => void chrome.runtime.lastError); } catch (e) { /* 后台没在就不用关 */ }
     }
   }
 
