@@ -82,17 +82,17 @@ OSA
 }
 
 need_ws() {
-  if [ -z "$WIN_ID" ]; then echo "还没有工作区：先运行 ws new（新开一个）或 ws set（用最前面的 Chrome 窗口）"; exit 1; fi
-  chrome_running || { echo "Chrome 没开"; exit 1; }
+  if [ -z "$WIN_ID" ]; then echo "还没有工作区：先运行 ws new（新开一个）或 ws set（用最前面的 Chrome 窗口）" >&2; exit 1; fi
+  chrome_running || { echo "Chrome 没开" >&2; exit 1; }
 }
 
 # 摆窗口的结果：不成功就把原因说出来
 check_set() {
   case "$1" in
     ok) return 0 ;;
-    gone:*) echo "工作区窗口（编号 ${WIN_ID}）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个"
+    gone:*) echo "工作区窗口（编号 ${WIN_ID}）不在了，现在的 Chrome 窗口编号：${1#gone:}。运行 ws set 用最前面的窗口，或 ws new 再开一个" >&2
             WIN_ID=""; save; exit 1 ;;
-    *) echo "摆窗口出错：$1"; echo "（要摆到：$2，屏幕可用区域：$(screen_area)）"; exit 1 ;;
+    *) echo "摆窗口出错：$1（要摆到：$2，屏幕可用区域：$(screen_area)）" >&2; exit 1 ;;
   esac
 }
 
