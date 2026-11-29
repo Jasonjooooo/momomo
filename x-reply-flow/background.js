@@ -139,31 +139,32 @@ async function closeCornerWindowIfDone(senderTab) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg && msg.type === "xrf-run-ended") {
     /* return true：等关窗走完再回消息，后台进程不会中途被挂起 */
-    closeCornerWindowIfDone(sender.tab).then((r) => {
-      if (r === "closed") bgLog("✅ 这一轮跑完了，右下角窗口已自动关掉", "ok");
-      else if (r === "still-running") bgLog("右下角窗口里还有一轮在跑，这次没关", "warn");
-      reply({ ok: true, closed: r === "closed" });
-    }).catch(() => reply({ ok: false }));
-    return true;
+    /* 1.1.11 起跑完不关窗口：右下角窗口留着（Mac 上的 ws 记得它的编号），下一轮在这个窗口里开新标签页 */
+    bgLog("✅ 这一轮跑完了，右下角窗口留着，下一轮还在这里", "ok");
+    reply({ ok: true, closed: false });
+    return false;
   }
   return false;
 });
+/* 每一轮：在右下角窗口里开一个新的 X 标签页，上一轮的那个标签页关掉（窗口里只留一个，不越攒越多）。
+ * 右下角窗口不在了（被你关了）才新开一个窗口 */
 async function ownTab() {
   const { xrfOwnTab } = await chrome.storage.local.get(["xrfOwnTab"]);
-  if (xrfOwnTab) {
-    try {
-      const t = await chrome.tabs.get(xrfOwnTab);
-      /* 只复用已经在小窗口里的专用页面；旧版留在主窗口里的那一页不再接管，留在原地当普通标签页 */
-      const corner = await cornerWinId();
-      if (corner != null && t.windowId === corner && /^https:\/\/(x|twitter)\.com\//.test(t.url || t.pendingUrl || "")) {
-        await chrome.tabs.update(t.id, { active: true });           // 在小窗口里切到前面：在后台的页面 Chrome 会把它放慢
-        if (!(await ping(t.id))) await chrome.tabs.reload(t.id);    // 插件更新过 / 页面卡住：刷新一下
-        return t;
-      }
-    } catch (e) { /* 已经被关掉了 */ }
+  const corner = await cornerWinId();
+  let t;
+  if (corner != null) {
+    t = await chrome.tabs.create({ url: "https://x.com/home", windowId: corner, active: true });
+    if (xrfOwnTab && xrfOwnTab !== t.id) {
+      try {
+        const old = await chrome.tabs.get(xrfOwnTab);
+        const r = await ping(old.id);
+        if (old.windowId === corner && !(r && r.running)) await chrome.tabs.remove(old.id);
+      } catch (e) { /* 已经没了 */ }
+    }
+  } else {
+    t = await openCornerWindow("https://x.com/home");
+    if (!t) throw new Error("小窗口没打开");
   }
-  const t = await openCornerWindow("https://x.com/home");
-  if (!t) throw new Error("小窗口没打开");
   await chrome.storage.local.set({ xrfOwnTab: t.id });
   return t;
 }
