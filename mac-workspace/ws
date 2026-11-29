@@ -126,7 +126,24 @@ slot_id() {
   for e in ${PARKED:-}; do [ "${e#*:}" = "$1" ] && { echo "${e%%:*}"; return; }; done
   echo "右下角第 $1 格现在没有窗口（ws status 看看都有哪些）" >&2; exit 1
 }
-is_shown() { case " ${SHOWN_IDS:-} " in *" $1 "*) return 0;; esac; return 1; }
+# 窗口现在是不是拉出来了：直接看它的位置（大部分在屏幕里 = 拉出来了），不靠记录，记录被冲掉也不会判断错
+is_shown() {
+  local b; b=$(osascript -l JavaScript - "$1" 2>/dev/null <<'OSA'
+function run(argv) {
+  var ws = Application("Google Chrome").windows();
+  for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === String(argv[0])) { var b = ws[i].bounds(); return b.x + " " + b.y + " " + b.width + " " + b.height; }
+  return "";
+}
+OSA
+)
+  [ -z "$b" ] && return 1
+  local x y w h L T R B
+  read -r x y w h <<<"$b"
+  read -r L T R B <<<"$(screen_area)"
+  local vw=$(( (x + w < R ? x + w : R) - (x > L ? x : L) )) vh=$(( (y + h < B ? y + h : B) - (y > T ? y : T) ))
+  [ $vw -lt 0 ] && vw=0; [ $vh -lt 0 ] && vh=0
+  [ $((vw * vh * 10)) -ge $((w * h * 7)) ]       # 七成以上在屏幕里
+}
 mark_shown() { local x="" i; for i in ${SHOWN_IDS:-}; do [ "$i" != "$1" ] && x="$x $i"; done; [ "$2" = 1 ] && x="$x $1"; SHOWN_IDS="${x# }"; }
 name_of() { [ "${1:-0}" = "0" ] && echo "工作区" || echo "第 $1 格的窗口"; }
 
