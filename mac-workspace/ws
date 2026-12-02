@@ -339,7 +339,7 @@ EOF
     DEST="$CONF_DIR/ws"
     [ -x "$DEST" ] || { cp "$0" "$DEST"; chmod +x "$DEST"; }
     mkdir -p "$HOME/Applications"
-    for n in 0 1 2 all; do
+    for n in 0 1 2 3 4 5 all; do
       case $n in 0) APPDIR="$HOME/Applications/工作区.app";; all) APPDIR="$HOME/Applications/工作区全部.app";; *) APPDIR="$HOME/Applications/工作区${n}.app";; esac
       rm -rf "$APPDIR"
       # 不用 osacompile（那样做的 app 每次都弹「Press Run to run this script」），直接做一个最简单的 app：里面就是一行脚本
@@ -361,7 +361,7 @@ PLIST
       codesign --force --sign - "$APPDIR" >/dev/null 2>&1
       echo "做好了：${APPDIR}"
     done
-    echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1 / 工作区2 = 右下角第 1 / 2 格的窗口；工作区全部 = 所有窗口一起拉出 / 收回"
+    echo "访达 → 前往 → 个人 → 应用程序 里能看到。工作区 = 你设的工作区；工作区1～工作区5 = 右下角第 1～5 格的窗口；工作区全部 = 所有窗口一起拉出 / 收回"
     open -R "$HOME/Applications/工作区.app" 2>/dev/null ;;
   uninstall)
     PL="$HOME/Library/LaunchAgents/com.momomo.ws.plist"
