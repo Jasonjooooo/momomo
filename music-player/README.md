@@ -8,6 +8,21 @@
 2. 点「添加文件夹」选择你的音乐目录，或者直接把文件夹拖进窗口。
 3. 歌曲、专辑、歌手、封面、歌词会自动整理好。
 
+## 在 iPhone 上用
+
+1. 打开 `https://jasonjooooo.github.io/momomo/music-player/`（需要先在仓库里开启 GitHub Pages，见下方）。
+2. 在 Safari 里点底部的分享按钮 → 「添加到主屏幕」。之后从主屏幕图标打开，就像一个 App，全屏显示。
+3. 点「＋」从「文件」App 选择歌曲：在文件夹里点「选择」→「全选」，可以把歌曲和同名 `.lrc` 歌词一起选上。
+   歌曲会保存在手机里，下次打开还在（从主屏幕打开的 App 不会被 Safari 定期清理）。
+4. 如果锁屏或切到别的 App 后音乐停了：打开「均衡器」，开启「纯净直通（锁屏后台播放）」。这个模式会跳过均衡器和音效。
+
+把歌放进 iPhone 的方法：用数据线连 Mac / Windows 的「访达 / iTunes 文件共享」，或者存到 iCloud 云盘、百度网盘等再「存储到文件」。
+
+### 开启 GitHub Pages（只需一次）
+
+仓库 Settings → Pages → Build and deployment → Source 选「Deploy from a branch」，
+Branch 选这个播放器所在的分支、文件夹选 `/ (root)`，保存。一两分钟后上面的网址就能打开。
+
 ## 功能
 
 - **高码率 / 无损播放**：FLAC（最高 24 bit / 192 kHz）、WAV、MP3、AAC/M4A、OGG、OPUS；Safari 还支持 ALAC 和 AIFF。
