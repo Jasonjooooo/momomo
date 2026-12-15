@@ -15,7 +15,7 @@ legs.json 示例：
     {"flight_no": "WUA2760", "origin": "ZBAL", "dest": "ZBEN",
      "startup": "08:40", "taxi_out": "08:46", "takeoff": "08:51", "landing": "10:40",
      "block_in": "10:44", "engine_off": "10:44",
-     "approach": "VOR",
+     "approach": "VOR", "pf": "L",      # 起落操纵：L=左座落地，R=右座落地
      "night_time": "",                # 报告夜航时间，没有留空
      "day_landings": 1, "night_landings": "",
      "reported": {"ground": "0:15", "flight": "1:49", "experience": "1:58", "total": "2:04"},
@@ -60,6 +60,18 @@ def _hm(minutes: int) -> str:
     return f"{minutes // 60}:{minutes % 60:02d}"
 
 
+def landings(g: dict, data: dict):
+    """昼间着陆次数：按飞行报告「起落操纵 PF」——PF 与本人座位一致记 1，不一致记 0。
+    本人座位：机长=左座 L，副驾驶=右座 R（可用 data["seat"] 指定）。没有 PF 时用 day_landings（默认 1）"""
+    pf = str(g.get("pf", "")).strip().upper()
+    if pf in ("L", "R"):
+        pos = g.get("position") or data.get("position") or "机长"
+        seat = str(data.get("seat") or ("R" if "副驾" in pos else "L")).upper()
+        return 1 if pf == seat else 0
+    v = g.get("day_landings", 1)
+    return None if v == "" else v
+
+
 def build_rows(data: dict) -> tuple[list[list], list[str]]:
     date = dt.date.fromisoformat(data["date"])
     rows, problems = [], []
@@ -77,7 +89,7 @@ def build_rows(data: dict) -> tuple[list[list], list[str]]:
             night,
             _dur(air),                                       # 真实仪表时间 = 空中时间
             _dur(cross) if cross is not None else None,      # 转场时间 = 起降站不同时的经历时间
-            g.get("day_landings", 1) if g.get("day_landings", 1) != "" else None,
+            landings(g, data),
             g.get("night_landings") or None,
             g.get("remark") or None,
         ])
