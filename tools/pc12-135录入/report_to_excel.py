@@ -7,7 +7,7 @@
 
 legs.json 示例：
 {
-  "date": "2026-06-19",              # 任务书日期
+  "date": "2026-06-19",              # 任务书日期（多天合并时可在每段里写 "date" 覆盖）
   "registration": "B-12R6",          # 任务书机号
   "aircraft_type": "PC-12",          # 任务书机型
   "position": "机长",                 # 本人职位（不知道时用 机长，并向用户确认）
@@ -73,9 +73,9 @@ def landings(g: dict, data: dict):
 
 
 def build_rows(data: dict) -> tuple[list[list], list[str]]:
-    date = dt.date.fromisoformat(data["date"])
     rows, problems = [], []
     for i, g in enumerate(data["legs"], 1):
+        date = dt.date.fromisoformat(g.get("date") or data["date"])  # 每段可单独写日期（多天合成一张表）
         air = _span(g["takeoff"], g["landing"])          # 空中时间 = 起飞→降落
         exp = _span(g["taxi_out"], g["block_in"])        # 经历时间 = 滑出→滑行终止
         cross = exp if g["origin"].upper() != g["dest"].upper() else None
