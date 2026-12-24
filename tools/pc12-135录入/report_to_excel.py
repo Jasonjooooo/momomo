@@ -60,6 +60,15 @@ def _hm(minutes: int) -> str:
     return f"{minutes // 60}:{minutes % 60:02d}"
 
 
+# 报告备注里的写法 → 云执照「进近方式」选项（选项：ILS CAT1/2/3、RNP LNAV、RNP L/VNAV、NDB、VOR、目视、LOC/DME、其它）
+APPROACH_MAP = {"VOR/DME": "VOR", "VORDME": "VOR", "VOR DME": "VOR"}
+
+
+def normalize_approach(a: str) -> str:
+    a = str(a or "").strip()
+    return APPROACH_MAP.get(a.upper(), a)
+
+
 def landings(g: dict, data: dict):
     """昼间着陆次数：按飞行报告「起落操纵 PF」——PF 与本人座位一致记 1，不一致记 0。
     本人座位：机长=左座 L，副驾驶=右座 R（可用 data["seat"] 指定）。没有 PF 时用 day_landings（默认 1）"""
@@ -85,7 +94,7 @@ def build_rows(data: dict) -> tuple[list[list], list[str]]:
             g["origin"].upper(), g["dest"].upper(),
             _t(g["taxi_out"]), _t(g["block_in"]),           # 出发时刻 = 滑出；到达时刻 = 滑行终止
             g.get("position") or data.get("position") or "机长",
-            g.get("approach", ""),
+            normalize_approach(g.get("approach", "")),
             night,
             _dur(air),                                       # 真实仪表时间 = 空中时间
             _dur(cross) if cross is not None else None,      # 转场时间 = 起降站不同时的经历时间
